@@ -1,0 +1,5 @@
+# copy-paste-check (cpcheck): detector de função duplicada. Obrigatório neste repo:
+# docs/adr/2026-12-14-cpcheck-duplicidade.md. Instalação:
+#   uv tool install "copy-paste-check[formula] @ git+https://github.com/luajapiassu/copy-paste-check"
+exclude = []
+formula = true

@@ -1,0 +1,59 @@
+# AI Dev Kit: o que muda de um repo para outro. Tudo é opcional; o que faltar vem do
+# padrão em scripts/kit_config.py. Chave com typo é erro, de propósito.
+
+main_branch = "main"
+
+[agent_docs]
+# A seção que todo PR responde (template de PR, hook do Claude Code e job Agent Docs).
+heading = "## Instruções de agente"
+no_change = "sem mudança"
+
+[diff_guard]
+# Regex de host, conta ou URL de PRODUÇÃO: linha adicionada que casar barra o PR.
+# Ex.: 'mydb\.prod\.example\.com', 'AccountName=prodstorage;'
+prod_patterns = []
+# Arquivos cujo papel é citar prod (a guarda que recusa prod, por exemplo).
+skip_files = []
+
+[contracts]
+adr_dir = "docs/adr"
+# ADRs antigos fora do padrão AAAA-MM-DD-titulo.md (lista congelada).
+legacy_adrs = []
+# Pastas extras onde um caminho citado em doc de agente pode existir (ex.: "apps/web").
+path_bases = []
+# Citações propositais de arquivo fora do repo: "doc::caminho".
+cited_elsewhere = []
+# Receitas da skill verify-web (vazio = sem checagem).
+features_dir = ".claude/skills/verify-web/features"
+# Arquivo de teste fora de test_roots não roda no CI. Vazio = sem checagem.
+# Ex.: test_globs = ["*test_*.py", "*.test.ts"], test_roots = ["tests/", "src/"]
+test_globs = []
+test_roots = []
+
+# Catracas: a contagem só desce. Uma por regra. Ex.:
+# [[ratchet]]
+# name = "noqa de print"
+# pattern = '#\s*noqa:[^#\n]*\bT201\b'
+# paths = ["*.py"]
+# ceiling = 33
+
+# Checagens do pre-push, além das do kit. `when` = regex dos arquivos alterados
+# (sem `when`, roda sempre). Ex.:
+# [[pre_push]]
+# name = "lint"
+# run = "uv run ruff check ."
+# [[pre_push]]
+# name = "web build"
+# run = "cd web && npm run build"
+# when = '^web/'
+
+[ci_bot]
+# Comandos que o bot de CI roda num PR vermelho (o formatador do repo). Vazio = o bot só
+# atualiza a branch com a main. Ex.: ["uvx ruff check --fix .", "uvx ruff format ."]
+autofix = []
+# O bot só pode MODIFICAR arquivos com estes sufixos; a guarda recusa o resto.
+fix_suffixes = [".py"]
+
+[dev_servers]
+# Portas que o hook derruba depois de `gh pr create`. Vazio = hook desligado.
+ports = []

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Pre-push do AI Dev Kit: guardas do kit + checagens do .ai-kit.toml ([[pre_push]]).
+# Ativar no clone: git config core.hooksPath .githooks   |   Emergência: git push --no-verify
+root="$(git rev-parse --show-toplevel)"
+py=python; command -v python >/dev/null 2>&1 || py=python3
+exec "$py" "$root/scripts/kit_pre_push.py"

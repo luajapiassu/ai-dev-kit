@@ -1,0 +1,3 @@
+# Scripts de shell rodam no Linux do CI e no sh do Git: fim de linha LF sempre.
+.githooks/* text eol=lf
+*.sh text eol=lf

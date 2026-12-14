@@ -1,0 +1,127 @@
+name: Corrigir CI
+
+# Bot que conserta falha MECÂNICA de CI em PR de pessoa (não de bot), sem LLM:
+#   1. branch atrás da main -> merge da main (conflito real: comenta e para)
+#   2. roda os comandos de [ci_bot].autofix do .ai-kit.toml (o formatador do repo)
+# Quem diz se ficou certo é o CI que roda de novo depois do push, não o bot.
+# A guarda (scripts/ci_fix_guard.py, versão da main) recusa qualquer coisa além de
+# modificar arquivos de [ci_bot].fix_suffixes. Por quê: docs/adr/2026-12-14-bot-corrige-ci.md.
+# Precisa do secret CI_FIX_TOKEN (PAT com contents:write): push com GITHUB_TOKEN não
+# dispara o CI de novo. workflow_run só dispara se este arquivo existir na branch padrão.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+jobs:
+  # Filtra pelo AUTOR do PR, não por quem disparou o CI. Todo commit do bot começa com
+  # "ci-bot:" e o bot não roda em cima dele (sem loop).
+  autor:
+    name: Autor do PR
+    if: >
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !startsWith(github.event.workflow_run.head_commit.message, 'ci-bot:')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.autor.outputs.ok }}
+    steps:
+      - id: autor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          # Bot (dependabot) fica de fora: commit nosso na branch dele faz ele parar de rebasear.
+          bot="$(gh pr view "$PR" --repo "${{ github.repository }}" --json author -q .author.is_bot)"
+          echo "PR #$PR: autor bot=$bot"
+          echo "ok=$([ "$bot" = false ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  fix:
+    name: CI autofix
+    needs: autor
+    if: needs.autor.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: corrigir-ci-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      GH_TOKEN: ${{ github.token }}
+      MAIN: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          fetch-depth: 0 # precisa da main para saber se está atrás e fazer o merge
+          persist-credentials: false # o PAT só entra no passo de push
+
+      - name: Abortar se a branch andou depois da falha do CI
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+
+      # Um comentário do bot por PR: apaga o da rodada anterior.
+      - name: Apagar comentário anterior do bot
+        run: gh pr comment "$PR" --delete-last --yes || true
+
+      # Outra stack? Acrescente aqui o setup que os comandos de autofix precisam.
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Ler o .ai-kit.toml da main (o PR não afrouxa a guarda)
+        run: |
+          T="$RUNNER_TEMP/guard"; mkdir -p "$T/scripts"
+          git show "origin/$MAIN:scripts/kit_config.py" > "$T/scripts/kit_config.py"
+          git show "origin/$MAIN:scripts/ci_fix_guard.py" > "$T/scripts/ci_fix_guard.py"
+          git show "origin/$MAIN:.ai-kit.toml" > "$T/.ai-kit.toml" 2>/dev/null || rm -f "$T/.ai-kit.toml"
+          python3 -c "import sys; sys.path.insert(0, '$T/scripts'); import kit_config as k; print('\n'.join(k.load('$T')['ci_bot']['autofix']))" > "$RUNNER_TEMP/autofix.sh"
+
+      - run: |
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+
+      - name: Atualizar com a main
+        run: |
+          if git merge-base --is-ancestor "origin/$MAIN" HEAD; then
+            echo "branch em dia com a $MAIN"
+          elif git merge --no-edit -m "ci-bot: merge origin/$MAIN" "origin/$MAIN"; then
+            echo "- atualizei a branch com a \`$MAIN\` (merge)" >> "$RUNNER_TEMP/feito.md"
+          else
+            git merge --abort
+            gh pr comment "$PR" --body "A branch está atrás da \`$MAIN\` e o merge tem conflito. O bot não resolve conflito: resolva à mão."
+            exit 1
+          fi
+
+      - name: Autofix
+        run: |
+          base="$(git rev-parse HEAD)"
+          [ -s "$RUNNER_TEMP/autofix.sh" ] && sh -e "$RUNNER_TEMP/autofix.sh" || true
+          git add -A
+          git diff --cached --name-status > "$RUNNER_TEMP/changes.txt"
+          [ -s "$RUNNER_TEMP/changes.txt" ] && echo "- autofix: \`$(tr '\n' ';' < "$RUNNER_TEMP/autofix.sh")\`" >> "$RUNNER_TEMP/feito.md"
+          true
+
+      - name: Guarda do diff
+        run: python3 "$RUNNER_TEMP/guard/scripts/ci_fix_guard.py" < "$RUNNER_TEMP/changes.txt"
+
+      - name: Commit e push
+        env:
+          CI_FIX_TOKEN: ${{ secrets.CI_FIX_TOKEN }}
+        run: |
+          T="$RUNNER_TEMP"
+          # Sem hooks: código do PR rodou antes e poderia ter plantado um em .git/hooks.
+          [ -s "$T/changes.txt" ] && git -c core.hooksPath=/dev/null commit -q -m "ci-bot: autofix"
+          if [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ]; then
+            echo "nada mecânico para corrigir: a falha do CI é de outro tipo"
+            exit 0
+          fi
+          git push "https://x-access-token:${CI_FIX_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/${BRANCH}"
+          { echo 'O bot corrigiu e subiu commits `ci-bot:`; o CI roda de novo e é ele quem confirma:'; echo; cat "$T/feito.md"; } > "$T/comment.md"
+          gh pr comment "$PR" --body-file "$T/comment.md"

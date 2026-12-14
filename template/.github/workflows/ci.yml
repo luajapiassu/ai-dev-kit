@@ -1,0 +1,109 @@
+name: CI
+
+# Um workflow só para PR. O job `changes` diz o que mudou; cada job do repo roda só se
+# relevante; `CI Gate` é o ÚNICO check que a branch protection exige (workflow com filtro
+# de path não pode ser obrigatório: pulado, o check fica "pending" para sempre).
+# Por quê: docs/adr/2026-12-14-gates-automaticos-no-lugar-de-revisao.md.
+# Job novo do repo: entra aqui e no `needs` do CI Gate.
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Classify changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          files="$(git diff --name-only "$BASE_SHA" HEAD)"
+          printf 'Changed files:\n%s\n' "$files"
+          # Mudança em workflow roda tudo: o CI valida a si mesmo.
+          all="$(printf '%s\n' "$files" | grep -qE '^\.github/workflows/' && echo true || echo false)"
+          # code = qualquer coisa que não seja só doc. Acrescente uma saída por área.
+          code="$(printf '%s\n' "$files" | grep -vE '^docs/|\.md$' | grep -q . && echo true || echo false)"
+          echo "code=$([ "$all" = true ] && echo true || echo "$code")" | tee -a "$GITHUB_OUTPUT"
+
+  # Sempre roda (PR só de doc também): caminho local, host de prod e formato de segredo nas
+  # linhas que o PR adiciona, e ADR apagado/renomeado. Só biblioteca padrão.
+  diff-guard:
+    name: Diff Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_diff_guard.py "$BASE_SHA"
+
+  agent-docs:
+    name: Agent Docs
+    # Todo PR diz se as instruções de agente que ele toca continuam certas. Lê a descrição
+    # na hora: editou a descrição, basta re-rodar este job. PR de bot não tem a seção.
+    if: github.actor != 'dependabot[bot]' && !startsWith(github.head_ref, 'ci-bot/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Instruções de agente declared
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/pr_body.md"
+          python3 scripts/ci_agent_docs.py "$BASE_SHA" "$RUNNER_TEMP/pr_body.md"
+
+  contracts:
+    name: Contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/ci_contracts.py
+
+  # --- Jobs do repo (lint, testes, build). Exemplo:
+  # test:
+  #   name: Tests
+  #   needs: changes
+  #   if: needs.changes.outputs.code == 'true'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - run: <comando de teste do repo>
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [changes, diff-guard, agent-docs, contracts]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required jobs passed or were skipped
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')"
+          if [ -n "$bad" ]; then
+            echo "::error::Failed or cancelled: $bad"
+            exit 1
+          fi
+          # O próprio `changes` precisa passar; senão tudo "pulou" e o gate passaria vazio.
+          [ "$(echo "$RESULTS" | jq -r '.changes.result')" = "success" ]
