@@ -1,6 +1,6 @@
 # ai-dev-kit
 
-**Quando o agente escreve o código, quem segura a qualidade são os gates.**
+**Quando o agente escreve o código, quem segura a qualidade e a padronização são os gates.**
 ai-dev-kit leva para qualquer repo o harness de desenvolvimento com Claude Code: hooks, skills de revisão e teste, gates de CI, ADRs e instruções em `AGENTS.md`.
 
 Princípio: **o que pode ser máquina vira máquina; o resto o agente prova antes do PR.** Regra mecânica vira lint ou contrato no CI; regra que pede julgamento vira skill que roda sempre, travada por hook. As guardas do kit são Python só com biblioteca padrão: rodam em repo de qualquer linguagem.
